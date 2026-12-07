@@ -723,6 +723,13 @@ class CommandTests(unittest.TestCase):
             self.assertIn("remembered account", result.stdout)
             self.assertIn("acme @ ", self.pulley("whoami", *registry).stdout)
             self.assertIn("bolt-pw", stored.read_text())
+            # memory lists the remembered accounts and marks the one logged in.
+            listing = self.pulley("memory").stdout
+            self.assertIn(f"acme @ {server.address} (logged in)", listing)
+            self.assertIn(f"bolt @ {server.address}\n", listing)
+            self.assertIn("acme @ ", self.pulley("memory", *registry).stdout)
+            self.assertIn("no accounts are remembered for elsewhere",
+                          self.pulley("memory", "--registry", "elsewhere").stdout)
             # A wrong remembered password falls back to asking.
             server.users["bolt"] = "changed"
             result = self.pulley("login", "bolt", *registry, check=False, input="")
@@ -739,6 +746,7 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(self.pulley("whoami", *registry, check=False).returncode, 1)
             self.assertNotIn("pw", stored.read_text())
             self.assertIn("no accounts are remembered", self.pulley("forgetall").stdout)
+            self.assertIn("no accounts are remembered", self.pulley("memory").stdout)
             # register asks too; --no-remember forgets an account that is remembered.
             self.pulley("register", "cove", "--password-stdin", "--remember", *registry, input="cove-pw\n")
             self.pulley("logout", *registry)

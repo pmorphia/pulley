@@ -231,6 +231,13 @@ def remembered_accounts(registry: str) -> list[str]:
     return sorted(_read_credentials().get(registry, {}).get("remembered", {}))
 
 
+def all_remembered_accounts() -> list[tuple[str, str, bool]]:
+    """Every account remembered on this device: (registry, user, whether it is logged in)."""
+    return sorted((registry, username, entry.get("username") == username)
+                  for registry, entry in _read_credentials().items()
+                  for username in entry.get("remembered", {}))
+
+
 def remembered_password(registry: str, username: str) -> str | None:
     """The password of an account remembered on this device, if it is."""
     holder = _read_credentials().get(registry, {}).get("remembered", {}).get(username)

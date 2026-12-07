@@ -677,6 +677,17 @@ def cmd_forgetall(args) -> None:
     done(f"forgot {len(forgotten)} account(s): " + ", ".join(f"{user} @ {registry}" for registry, user in forgotten))
 
 
+def cmd_memory(args) -> None:
+    accounts = cfg.all_remembered_accounts()
+    if args.registry:
+        accounts = [account for account in accounts if account[0] == args.registry]
+    if not accounts:
+        say("no accounts are remembered" + (f" for {args.registry}" if args.registry else ""))
+        return
+    for registry, username, logged_in in accounts:
+        print(f"{username} @ {registry}" + (" (logged in)" if logged_in else ""))
+
+
 def cmd_logout(args) -> None:
     registry = _registry_name(args)
     if cfg.forget_credentials(registry):
@@ -942,6 +953,8 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("username")
     registry_option(sub)
     command("forgetall", cmd_forgetall, "forget every account remembered on this device, on every registry")
+    sub = command("memory", cmd_memory, "list the accounts remembered on this device, on every registry")
+    sub.add_argument("--registry", help="only the accounts remembered for this registry")
     sub = command("whoami", cmd_whoami, "show the user logged in to a registry")
     registry_option(sub)
     sub = command("register", cmd_register, "create a user account on a registry")
