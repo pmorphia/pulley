@@ -702,6 +702,58 @@ class CommandTests(unittest.TestCase):
             result = self.pulley("login", "acme", "--password-stdin", "--registry", self.local, check=False)
             self.assertIn("local registries need no login", result.stderr)
 
+    def test_remembered_accounts(self):
+        with MockRegistry() as server:
+            registry = ("--registry", server.address)
+            for user in ("acme", "bolt"):
+                self.pulley("register", user, "--password-stdin", *registry, input=f"{user}-pw\n")
+            stored = self.root / "config" / "credentials.json"
+            # Without a terminal Pulley does not ask, so nothing is remembered.
+            self.pulley("login", "acme", "--password-stdin", *registry, input="acme-pw\n")
+            self.pulley("logout", *registry)
+            self.assertNotIn("acme-pw", stored.read_text())
+            self.assertEqual(self.pulley("login", "acme", *registry, check=False, input="").returncode, 1)
+            # Remembered accounts log in again without a password, also after a logout.
+            for user in ("acme", "bolt"):
+                result = self.pulley("login", user, "--password-stdin", "--remember", *registry,
+                                     input=f"{user}-pw\n")
+                self.assertIn("remembered on this device", result.stdout)
+            self.pulley("logout", *registry)
+            result = self.pulley("login", "acme", *registry, input="")
+            self.assertIn("remembered account", result.stdout)
+            self.assertIn("acme @ ", self.pulley("whoami", *registry).stdout)
+            self.assertIn("bolt-pw", stored.read_text())
+            # A wrong remembered password falls back to asking.
+            server.users["bolt"] = "changed"
+            result = self.pulley("login", "bolt", *registry, check=False, input="")
+            self.assertIn("no longer works", result.stderr)
+            server.users["bolt"] = "bolt-pw"
+            # forget forgets one account, and logs it out if it is logged in.
+            self.assertIn("and logged out", self.pulley("forget", "acme", *registry).stdout)
+            self.assertEqual(self.pulley("whoami", *registry, check=False).returncode, 1)
+            self.assertNotIn("acme-pw", stored.read_text())
+            self.assertEqual(self.pulley("forget", "acme", *registry, check=False).returncode, 1)
+            self.pulley("login", "bolt", *registry, input="")
+            # forgetall forgets every remembered account.
+            self.assertIn("bolt @ ", self.pulley("forgetall").stdout)
+            self.assertEqual(self.pulley("whoami", *registry, check=False).returncode, 1)
+            self.assertNotIn("pw", stored.read_text())
+            self.assertIn("no accounts are remembered", self.pulley("forgetall").stdout)
+            # register asks too; --no-remember forgets an account that is remembered.
+            self.pulley("register", "cove", "--password-stdin", "--remember", *registry, input="cove-pw\n")
+            self.pulley("logout", *registry)
+            self.pulley("login", "cove", *registry, input="")
+            result = self.pulley("login", "cove", "--password-stdin", "--no-remember", *registry,
+                                 input="cove-pw\n")
+            self.assertIn("no longer remembered", result.stdout)
+            self.pulley("logout", *registry)
+            self.assertEqual(self.pulley("login", "cove", *registry, check=False, input="").returncode, 1)
+            self.assertNotIn("cove-pw", stored.read_text())
+            self.pulley("login", "cove", "--password-stdin", "--remember", *registry, input="cove-pw\n")
+            self.assertIn("now forgotten", self.pulley("login", "cove", "--no-remember", *registry, input="").stdout)
+            self.pulley("logout", *registry)
+            self.assertNotIn("cove-pw", stored.read_text())
+
     def test_run_and_cache(self):
         app = self.root / "app"
         self.pulley("new", app, "--author", "acme")

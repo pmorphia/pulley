@@ -154,23 +154,87 @@ def _write_credentials(data: dict) -> None:
     os.replace(temporary, path)
 
 
-def store_credentials(registry: str, username: str, password: str) -> str:
-    """Saves credentials for a registry; returns where they were stored."""
-    data = _read_credentials()
-    entry = {"username": username}
-    where = "the system keyring"
+# Each registry's entry names the account logged in ("username") and the accounts remembered on
+# this device ("remembered"), which log in again without a password. A password lives in the
+# system keyring (one per registry and user) when it can, otherwise in the entry it belongs to.
+
+_KEYRING_SERVICE = "pulley-distrobase"
+
+
+def _save_secret(registry: str, username: str, password: str, holder: dict) -> str:
+    """Stores a password for an account; returns where it went."""
     if keyring is not None:
         try:
-            keyring.set_password("pulley-distrobase", f"{registry}:{username}", password)
+            keyring.set_password(_KEYRING_SERVICE, f"{registry}:{username}", password)
+            holder.pop("password", None)
+            return "the system keyring"
         except Exception:
-            entry["password"] = password
-            where = str(_credentials_file())
+            pass
+    holder["password"] = password
+    return str(_credentials_file())
+
+
+def _load_secret(registry: str, username: str, holder: dict) -> str | None:
+    if holder.get("password"):
+        return holder["password"]
+    if keyring is not None:
+        try:
+            return keyring.get_password(_KEYRING_SERVICE, f"{registry}:{username}")
+        except Exception:
+            return None
+    return None
+
+
+def _drop_secret(registry: str, username: str, entry: dict) -> None:
+    """Deletes an account's keyring password once neither the login nor the memory needs it."""
+    if keyring is None or entry.get("username") == username or username in entry.get("remembered", {}):
+        return
+    try:
+        keyring.delete_password(_KEYRING_SERVICE, f"{registry}:{username}")
+    except Exception:
+        pass
+
+
+def _store_entry(data: dict, registry: str, entry: dict) -> None:
+    if entry.get("username") or entry.get("remembered"):
+        data[registry] = entry
     else:
-        entry["password"] = password
-        where = str(_credentials_file())
+        data.pop(registry, None)
+
+
+def store_credentials(registry: str, username: str, password: str, remember: bool | None = None) -> str:
+    """Logs in to a registry; returns where the password is.
+
+    ``remember`` True remembers the account on this device, False forgets it, and None leaves it
+    as it was (refreshing the password of an account remembered already).
+    """
+    data = _read_credentials()
+    entry = data.get(registry, {})
+    previous = entry.get("username")
+    entry["username"] = username
+    where = _save_secret(registry, username, password, entry)
+    remembered = entry.setdefault("remembered", {})
+    if remember is False:
+        remembered.pop(username, None)
+    elif remember or username in remembered:
+        remembered[username] = {"password": password} if "password" in entry else {}
+    if not remembered:
+        del entry["remembered"]
     data[registry] = entry
     _write_credentials(data)
+    if previous and previous != username:
+        _drop_secret(registry, previous, entry)
     return where
+
+
+def remembered_accounts(registry: str) -> list[str]:
+    return sorted(_read_credentials().get(registry, {}).get("remembered", {}))
+
+
+def remembered_password(registry: str, username: str) -> str | None:
+    """The password of an account remembered on this device, if it is."""
+    holder = _read_credentials().get(registry, {}).get("remembered", {}).get(username)
+    return None if holder is None else _load_secret(registry, username, holder)
 
 
 def credentials(registry: str) -> tuple[str | None, str | None]:
@@ -179,27 +243,55 @@ def credentials(registry: str) -> tuple[str | None, str | None]:
     password = os.environ.get("PULLEY_AUTH_PASSWORD") or os.environ.get("DISTROBASE_AUTH_PASSWORD")
     if user and password:
         return user, password
-    entry = _read_credentials().get(registry)
-    if not entry:
+    entry = _read_credentials().get(registry, {})
+    if not entry.get("username"):
         return None, None
-    password = entry.get("password")
-    if not password and keyring is not None:
-        try:
-            password = keyring.get_password("pulley-distrobase", f"{registry}:{entry['username']}")
-        except Exception:
-            password = None
-    return entry.get("username"), password
+    return entry["username"], _load_secret(registry, entry["username"], entry)
 
 
 def forget_credentials(registry: str) -> bool:
+    """Logs out of a registry; remembered accounts stay remembered."""
     data = _read_credentials()
-    entry = data.pop(registry, None)
-    if entry is None:
+    entry = data.get(registry, {})
+    username = entry.pop("username", None)
+    if username is None:
         return False
-    if keyring is not None:
-        try:
-            keyring.delete_password("pulley-distrobase", f"{registry}:{entry['username']}")
-        except Exception:
-            pass
+    entry.pop("password", None)
+    _store_entry(data, registry, entry)
+    _write_credentials(data)
+    _drop_secret(registry, username, entry)
+    return True
+
+
+def _forget(data: dict, registry: str, username: str) -> None:
+    """Removes a remembered account, and logs it out if it is the one logged in."""
+    entry = data.get(registry, {})
+    entry.get("remembered", {}).pop(username, None)
+    if not entry.get("remembered"):
+        entry.pop("remembered", None)
+    if entry.get("username") == username:
+        del entry["username"]
+        entry.pop("password", None)
+    _store_entry(data, registry, entry)
+    _drop_secret(registry, username, entry)
+
+
+def forget_account(registry: str, username: str) -> bool:
+    data = _read_credentials()
+    if username not in data.get(registry, {}).get("remembered", {}):
+        return False
+    _forget(data, registry, username)
     _write_credentials(data)
     return True
+
+
+def forget_all_accounts() -> list[tuple[str, str]]:
+    """Forgets every remembered account on every registry; returns the (registry, user) pairs."""
+    data = _read_credentials()
+    forgotten = [(registry, username) for registry, entry in data.items()
+                 for username in entry.get("remembered", {})]
+    for registry, username in forgotten:
+        _forget(data, registry, username)
+    if forgotten:
+        _write_credentials(data)
+    return forgotten

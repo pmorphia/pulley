@@ -616,13 +616,65 @@ def cmd_login(args) -> None:
     registry = Registry(_registry_name(args))
     if registry.local:
         raise PulleyError("local registries need no login")
+    if not args.username and not args.password_stdin:
+        accounts = cfg.remembered_accounts(registry.spec)
+        if accounts:
+            say(f"remembered on this device: {', '.join(accounts)}")
     username = (args.username or input("Username: ")).strip().lower()
+    if not username:
+        raise PulleyError("a username is required")
+    remembered = cfg.remembered_password(registry.spec, username)
+    if remembered and not args.password_stdin:
+        try:
+            registry.login(username, remembered)
+        except PulleyError as exc:
+            if "incorrect username or password" not in str(exc):
+                raise
+            warn(f"the password remembered for {username} no longer works")
+        else:
+            where = cfg.store_credentials(registry.spec, username, remembered, remember=args.remember)
+            done(f"logged in to {registry} as {username} (remembered account"
+                 + ("; now forgotten" if args.remember is False else "") + f"; credentials in {where})")
+            return
     password = sys.stdin.readline().rstrip("\n") if args.password_stdin else getpass.getpass("Password: ")
     if not password:
         raise PulleyError("a password is required")
     registry.login(username, password)
-    where = cfg.store_credentials(registry.spec, username, password)
-    done(f"logged in to {registry} as {username} (credentials in {where})")
+    remember = _remember(args, username, asks=remembered is None)
+    where = cfg.store_credentials(registry.spec, username, password, remember=remember)
+    done(f"logged in to {registry} as {username}" + _remembered_note(remember, remembered is not None)
+         + f" (credentials in {where})")
+
+
+def _remember(args, username: str, asks: bool = True) -> bool | None:
+    """--remember, --no-remember, or (for an account not remembered yet) the answer to a question."""
+    if args.remember is not None or not asks:
+        return args.remember
+    return _ask(f"Remember {username} on this device, so logging in needs no password? "
+                "Only do this on a private device of your own.")
+
+
+def _remembered_note(remember: bool | None, was_remembered: bool) -> str:
+    if remember or (remember is None and was_remembered):
+        return ", remembered on this device"
+    return ", no longer remembered on this device" if was_remembered else ""
+
+
+def cmd_forget(args) -> None:
+    registry = _registry_name(args)
+    username = args.username.strip().lower()
+    logged_in = cfg.credentials(registry)[0] == username
+    if not cfg.forget_account(registry, username):
+        raise PulleyError(f"{username} is not remembered for {registry}")
+    done(f"forgot {username} on {registry}" + (" and logged out" if logged_in else ""))
+
+
+def cmd_forgetall(args) -> None:
+    forgotten = cfg.forget_all_accounts()
+    if not forgotten:
+        say("no accounts are remembered")
+        return
+    done(f"forgot {len(forgotten)} account(s): " + ", ".join(f"{user} @ {registry}" for registry, user in forgotten))
 
 
 def cmd_logout(args) -> None:
@@ -646,9 +698,11 @@ def cmd_register(args) -> None:
     password = sys.stdin.readline().rstrip("\n") if args.password_stdin else getpass.getpass("Choose a password: ")
     if not args.password_stdin and getpass.getpass("Repeat it: ") != password:
         raise PulleyError("the passwords differ")
-    registry.register(args.username.lower(), password)
-    cfg.store_credentials(registry.spec, args.username.lower(), password)
-    done(f"created user {args.username.lower()} on {registry} and logged in")
+    username = args.username.lower()
+    registry.register(username, password)
+    remember = _remember(args, username)
+    cfg.store_credentials(registry.spec, username, password, remember=remember)
+    done(f"created user {username} on {registry} and logged in" + _remembered_note(remember, False))
 
 
 def cmd_registry(args) -> None:
@@ -801,6 +855,13 @@ def parser() -> argparse.ArgumentParser:
     def registry_option(sub):
         sub.add_argument("--registry", help="Distrobase registry (host, URL, or #/local/path)")
 
+    def remember_options(sub):
+        group = sub.add_mutually_exclusive_group()
+        group.add_argument("--remember", action="store_true", default=None,
+                           help="remember the account on this device without asking (private devices only)")
+        group.add_argument("--no-remember", dest="remember", action="store_false",
+                           help="do not remember the account (forgetting it if it is), and do not ask")
+
     def scope_options(sub, user=True):
         if user:
             sub.add_argument("--user", action="store_true", help="installs for this user")
@@ -874,14 +935,20 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("username", nargs="?")
     sub.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
     registry_option(sub)
-    sub = command("logout", cmd_logout, "forget the credentials for a registry")
+    remember_options(sub)
+    sub = command("logout", cmd_logout, "log out of a registry (remembered accounts stay remembered)")
     registry_option(sub)
+    sub = command("forget", cmd_forget, "forget an account remembered on this device")
+    sub.add_argument("username")
+    registry_option(sub)
+    command("forgetall", cmd_forgetall, "forget every account remembered on this device, on every registry")
     sub = command("whoami", cmd_whoami, "show the user logged in to a registry")
     registry_option(sub)
     sub = command("register", cmd_register, "create a user account on a registry")
     sub.add_argument("username")
     sub.add_argument("--password-stdin", action="store_true")
     registry_option(sub)
+    remember_options(sub)
 
     sub = command("registry", cmd_registry, "show or set the default registry")
     sub.add_argument("name", nargs="?")

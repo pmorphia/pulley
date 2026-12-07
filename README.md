@@ -146,7 +146,8 @@ Downloads are verified against the SHA-256 that the registry publishes and cache
 | `pulley info <address>` (`view`) | a distribution's releases, artifacts, sizes, and checksums |
 | `pulley publish [--dry-run]` | publish the project as `author.name=version` |
 | `pulley pack [-o file]` | write the release archive without publishing |
-| `pulley login [user]`, `logout`, `whoami`, `register <user>` | registry accounts |
+| `pulley login [user]`, `logout`, `whoami`, `register <user>` | registry accounts; `login` and `register` ask whether to remember the account on this device (`--remember`/`--no-remember` answer for them; `--no-remember` also forgets it) |
+| `pulley forget <user>`, `pulley forgetall` | forget one remembered account (and log it out), or every one on every registry |
 | `pulley registry [name]` / `--reset` | show or set the default registry (`whereami` only shows it) |
 | `pulley config [key] [value]` | settings: `registry`, `flywheel`, `bin_dir` |
 | `pulley run [script] [args]` | run a `[scripts]` entry in the project directory, or a dependency's command |
@@ -202,6 +203,14 @@ the system keyring when `keyring` is installed, otherwise in a file readable onl
 (`credentials.json` in Pulley's configuration directory). `PULLEY_AUTH_USER` and
 `PULLEY_AUTH_PASSWORD` (or Hydrogen's `DISTROBASE_AUTH_USER` / `DISTROBASE_AUTH_PASSWORD`)
 override them, for CI.
+
+After a password is checked, `pulley login` (and `pulley register`, once the account exists) asks
+whether to remember the account on this device; `--remember` and `--no-remember` answer without
+asking, and `--no-remember` forgets an account that was remembered.
+A remembered account logs in again with just `pulley login <user>`, without a password, even after
+`pulley logout`: its password stays stored as described above. Remember accounts only on a private
+device of your own. `pulley forget <user>` forgets one account (logging it out if it is logged
+in), and `pulley forgetall` forgets every remembered account on every registry.
 
 `unlisted = true` in `[package]` keeps a package out of the listings on
 [pulley.polymorphia.dev](https://pulley.polymorphia.dev): its packages list, user pages, search, and
